@@ -1,0 +1,276 @@
+<?php
+session_start();
+
+/* =====================================
+   FLEX PLAGIARISM CHECKER
+   - TF-IDF + Cosine Similarity
+   - N-grams
+   - Stopword removal
+   - Levenshtein distance
+   - Interactive highlights
+===================================== */
+
+/* =========================
+   CONFIG & STOPWORDS
+========================= */
+$stopwords = [
+    "a","an","the","and","or","but","if","while","with","of","at","by","for","on","to",
+    "in","out","over","under","as","is","are","was","were","be","been","being","have",
+    "has","had","do","does","did","i","you","he","she","it","we","they","this","that",
+    "these","those"
+];
+$ngram_size = 3; // 3-gram
+
+/* =========================
+   TEXT UTILITY FUNCTIONS
+========================= */
+
+// Clean text: lowercase, remove punctuation, normalize spaces
+function cleanText($text){
+    $text = strtolower($text);
+    $text = preg_replace("/[^\w\s]/u", "", $text);
+    $text = preg_replace("/\s+/u", " ", $text);
+    return trim($text);
+}
+
+// Remove stopwords
+function removeStopwords($words, $stopwords){
+    return array_values(array_diff($words, $stopwords));
+}
+
+// Split text into words
+function getWords($text){
+    return explode(" ", cleanText($text));
+}
+
+// Split text into sentences
+function getSentences($text){
+    return preg_split("/[.!?]+/", $text, -1, PREG_SPLIT_NO_EMPTY);
+}
+
+// Generate N-grams
+function getNgrams($words, $n=3){
+    $ngrams = [];
+    $len = count($words);
+    for($i=0;$i<=$len-$n;$i++){
+        $ngrams[] = implode(" ", array_slice($words,$i,$n));
+    }
+    return $ngrams;
+}
+
+/* =========================
+   TF-IDF & COSINE SIMILARITY
+========================= */
+
+function computeTF($words){
+    $tf = [];
+    $count = count($words);
+    foreach($words as $w){
+        if(!isset($tf[$w])) $tf[$w] = 0;
+        $tf[$w]++;
+    }
+    foreach($tf as $k=>$v){
+        $tf[$k] = $v/$count;
+    }
+    return $tf;
+}
+
+// Cosine similarity between two TF vectors
+function cosineSim($vec1,$vec2){
+    $all_keys = array_unique(array_merge(array_keys($vec1),array_keys($vec2)));
+    $dot = 0;
+    $mag1 = 0;
+    $mag2 = 0;
+    foreach($all_keys as $k){
+        $v1 = $vec1[$k]??0;
+        $v2 = $vec2[$k]??0;
+        $dot += $v1*$v2;
+        $mag1 += $v1*$v1;
+        $mag2 += $v2*$v2;
+    }
+    if($mag1==0||$mag2==0) return 0;
+    return $dot / (sqrt($mag1)*sqrt($mag2));
+}
+
+/* =========================
+   LEVENSHTEIN DISTANCE SCORE
+========================= */
+
+function levenshteinScore($a,$b){
+    $len = max(strlen($a),strlen($b));
+    if($len==0) return 100;
+    $dist = levenshtein($a,$b);
+    return (1 - $dist/$len)*100;
+}
+
+/* =========================
+   PROCESS FORM
+========================= */
+
+if($_SERVER["REQUEST_METHOD"]==="POST"){
+
+    $textA = trim($_POST["text_a"]??"");
+    $textB = trim($_POST["text_b"]??"");
+
+    // file overrides
+    if(!empty($_FILES["file_a"]["tmp_name"])) $textA = file_get_contents($_FILES["file_a"]["tmp_name"]);
+    if(!empty($_FILES["file_b"]["tmp_name"])) $textB = file_get_contents($_FILES["file_b"]["tmp_name"]);
+
+    if(empty($textA)||empty($textB)){
+        $_SESSION["error"]="Provide TWO texts (paste or .txt file).";
+        header("Location: index.php");
+        exit;
+    }
+
+    // CLEAN & WORDS
+    $wordsA = removeStopwords(getWords($textA),$stopwords);
+    $wordsB = removeStopwords(getWords($textB),$stopwords);
+
+    // TF-IDF COSINE
+    $tfA = computeTF($wordsA);
+    $tfB = computeTF($wordsB);
+    $cosine = round(cosineSim($tfA,$tfB)*100,2);
+
+    // SENTENCE COMPARISON
+    $sentA = getSentences($textA);
+    $sentB = getSentences($textB);
+    $matches = [];
+
+    foreach($sentA as $s1){
+        $w1 = removeStopwords(getWords($s1),$stopwords);
+        if(count($w1)<4) continue;
+        $ngrams1 = getNgrams($w1,$ngram_size);
+        $s1_clean = cleanText($s1);
+        foreach($sentB as $s2){
+            $w2 = removeStopwords(getWords($s2),$stopwords);
+            if(count($w2)<4) continue;
+            $ngrams2 = getNgrams($w2,$ngram_size);
+            $s2_clean = cleanText($s2);
+
+            $cos_sim = cosineSim(computeTF($w1),computeTF($w2))*100;
+            $lev = levenshteinScore($s1_clean,$s2_clean);
+            $ngram_match = count(array_intersect($ngrams1,$ngrams2)) / max(1,count($ngrams1))*100;
+
+            // Average weighted score
+            $score = round(($cos_sim*0.5 + $lev*0.3 + $ngram_match*0.2),2);
+            if($score>=50){
+                $matches[] = [
+                    "a"=>trim($s1),
+                    "b"=>trim($s2),
+                    "score"=>$score
+                ];
+            }
+        }
+    }
+
+    $_SESSION["result"] = [
+        "score"=>$cosine,
+        "matches"=>$matches
+    ];
+    header("Location: index.php");
+    exit;
+}
+?>
+<!DOCTYPE html>
+<html>
+<head>
+<title>Ultimate Flex Plagiarism Checker</title>
+<style>
+body {
+    font-family: sans-serif;
+    background: #000;
+    color: #fff;
+    text-align: center;
+    padding: 40px;
+}
+h1 {
+    font-size: 36px;
+    margin-bottom: 10px;
+}
+p.instruction {
+    font-size: 18px;
+    margin-bottom: 30px;
+}
+label {
+    display: block;
+    font-size: 16px;
+    margin: 20px 0 10px;
+}
+textarea {
+    width: 80%;
+    height: 120px;
+    padding: 10px;
+    background: #111;
+    color: #fff;
+    border: 1px solid #444;
+    resize: none;
+}
+.result-box {
+    margin-top: 40px;
+}
+.result-box h2 {
+    font-size: 20px;
+    margin-bottom: 10px;
+}
+.result-display {
+    background: #111;
+    padding: 20px;
+    border: 1px solid #444;
+    min-height: 100px;
+}
+button {
+    margin-top: 30px;
+    padding: 10px 20px;
+    background: #444;
+    color: #fff;
+    border: none;
+    cursor: pointer;
+}
+.match {
+    background: #222;
+    padding: 10px;
+    margin: 10px 0;
+    border-left: 4px solid #0f0;
+}
+</style>
+
+<body>
+    <h1>Plagiarism Checker</h1>
+    <p class="instruction">please insert texts</p>
+    <form method="POST" enctype="multipart/form-data">
+        <label for="text_a">TEXT A</label>
+        <textarea name="text_a" id="text_a"></textarea>
+        <input type="file" name="file_a" accept=".txt"><br>
+
+        <label for="text_b">TEXT B</label>
+        <textarea name="text_b" id="text_b"></textarea>
+        <input type="file" name="file_b" accept=".txt"><br>
+
+        <button type="submit">Compare</button>
+    </form>
+
+    <?php
+    if(isset($_SESSION["error"])){
+        echo "<p style='color:red'>".$_SESSION["error"]."</p>";
+        unset($_SESSION["error"]);
+    }
+    if(isset($_SESSION["result"])){
+        $r=$_SESSION["result"];
+        unset($_SESSION["result"]);
+        echo "<div class='result-box'>";
+        echo "<h2>RESULT</h2>";
+        echo "<div class='result-display'>Overall Similarity: ".$r["score"]."%</div>";
+        echo "<h3>Matching Sentences</h3>";
+        if(empty($r["matches"])) echo "<p>No matches found.</p>";
+        foreach($r["matches"] as $m){
+            echo "<div class='match'><strong>Text A:</strong> ".htmlspecialchars($m["a"])."<br>";
+            echo "<strong>Text B:</strong> ".htmlspecialchars($m["b"])."<br>";
+            echo "Score: ".$m["score"]."%</div>";
+        }
+        echo "</div>";
+    }
+    ?>
+</body>
+
+
+</html>
